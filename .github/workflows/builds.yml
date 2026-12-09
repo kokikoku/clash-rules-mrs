@@ -2,10 +2,17 @@ name: Build MRS Ruleset
 
 on:
   schedule:
-    - cron: '0 */6 * * *'  # 每 6 小时自动更新一次
-  workflow_dispatch:       # 支持在网页端手动点击运行
+    - cron: "0 */6 * * *" # 每 6 小时自动运行一次
+  workflow_dispatch:      # 支持在网页端手动点击运行
   push:
-    branches: [ main ]
+    branches: [main]
+    paths:
+      - "convert.py"
+      - ".github/workflows/builds.yml"
+
+concurrency:
+  group: build-mrs-ruleset
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -20,17 +27,38 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
-          python-version: '3.11'
+          python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install pyyaml
+        run: pip install --disable-pip-version-check -q pyyaml
 
       - name: Download latest Mihomo core
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          LATEST_TAG=$(curl -s https://api.github.com/repos/MetaCubeX/mihomo/releases/latest | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
-          wget -q "https://github.com/MetaCubeX/mihomo/releases/download/${LATEST_TAG}/mihomo-linux-amd64-${LATEST_TAG}.gz" -O mihomo.gz
-          gunzip mihomo.gz
+          RELEASE_JSON=$(curl -fsSL \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/MetaCubeX/mihomo/releases/latest)
+
+          LATEST_TAG=$(echo "$RELEASE_JSON" | grep -m1 '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ -z "$LATEST_TAG" ]; then
+            echo "Failed to fetch LATEST_TAG" >&2
+            exit 1
+          fi
+          echo "Latest tag: ${LATEST_TAG}"
+
+          DOWNLOAD_URL=$(echo "$RELEASE_JSON" | grep -oE 'https://[^"]+/mihomo-linux-amd64-[^"]+\.gz' | grep -vE 'compatible|go1' | head -n1)
+          if [ -z "$DOWNLOAD_URL" ]; then
+            DOWNLOAD_URL="https://github.com/MetaCubeX/mihomo/releases/download/${LATEST_TAG}/mihomo-linux-amd64-${LATEST_TAG}.gz"
+          fi
+          echo "Downloading from: ${DOWNLOAD_URL}"
+
+          wget --tries=5 --retry-connrefused -q "$DOWNLOAD_URL" -O mihomo.gz
+          test -s mihomo.gz
+          gunzip -f mihomo.gz
           chmod +x mihomo
+          ./mihomo -v
 
       - name: Convert YAML to MRS
         run: python convert.py
@@ -39,6 +67,11 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add mrs/
-          git commit -m "chore: update .mrs rulesets" || exit 0
+          git add -f mrs/
+          if git diff --staged --quiet; then
+            echo "No changes in mrs/, skip commit."
+            exit 0
+          fi
+          git commit -m "chore: update .mrs rulesets"
+          git pull --rebase --autostash origin main
           git push
