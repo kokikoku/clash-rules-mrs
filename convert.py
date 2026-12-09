@@ -1,50 +1,60 @@
+import os
+import subprocess
 import urllib.request
 import yaml
-import subprocess
-import os
 
 URL = "https://tv.gooodies.bid/p/routing/gooodies-clash-override-cn.yaml"
 OUT_DIR = "mrs"
 os.makedirs(OUT_DIR, exist_ok=True)
 
-# 1. 下载远程配置
-req = urllib.request.Request(URL, headers={'User-Agent': 'Mozilla/5.0'})
+req = urllib.request.Request(URL, headers={"User-Agent": "Mozilla/5.0"})
 with urllib.request.urlopen(req, timeout=30) as resp:
-    data = yaml.safe_load(resp.read().decode('utf-8'))
+    data = yaml.safe_load(resp.read().decode("utf-8"))
 
-domains = set()
-ipcidrs = set()
-other_rules = []
+groups = {
+    "tw": set(),
+    "r2": set(),
+    "direct": set(),
+}
 
-# 2. 提取 rules 列表中的规则（兼容 override 常见的 rules / +rules 键名）
-rules = data.get('rules') or data.get('+rules') or []
+rules = (
+    data.get("prepend-rules")
+    or data.get("rules")
+    or data.get("+rules")
+    or []
+)
+
 for rule in rules:
-    parts = [p.strip() for p in str(rule).split(',')]
-    if len(parts) < 2:
+    parts = [p.strip() for p in str(rule).split(",")]
+    if len(parts) < 3:
         continue
-    r_type, r_val = parts[0].upper(), parts[1]
-    
-    if r_type == 'DOMAIN':
-        domains.add(r_val)
-    elif r_type == 'DOMAIN-SUFFIX':
-        domains.add(f"+.{r_val}")
-    elif r_type in ('IP-CIDR', 'IP-CIDR6'):
-        ipcidrs.add(r_val)
+    r_type = parts[0].upper()
+    r_val = parts[1]
+    target = parts[2].upper()
+
+    if r_type == "DOMAIN":
+        domain_item = r_val
+    elif r_type == "DOMAIN-SUFFIX":
+        domain_item = f"+.{r_val}"
     else:
-        other_rules.append(rule)
+        continue
 
-# 3. 写入中间文件并调用 mihomo 编译为 .mrs
-if domains:
-    with open("domain.txt", "w", encoding="utf-8") as f:
-        f.write("\n".join(sorted(domains)))
-    subprocess.run(["./mihomo", "convert-ruleset", "domain", "text", "domain.txt", f"{OUT_DIR}/cn-domain.mrs"], check=True)
+    if "TW" in target:
+        groups["tw"].add(domain_item)
+    elif "R2" in target:
+        groups["r2"].add(domain_item)
+    elif "DIRECT" in target:
+        groups["direct"].add(domain_item)
 
-if ipcidrs:
-    with open("ipcidr.txt", "w", encoding="utf-8") as f:
-        f.write("\n".join(sorted(ipcidrs)))
-    subprocess.run(["./mihomo", "convert-ruleset", "ipcidr", "text", "ipcidr.txt", f"{OUT_DIR}/cn-ipcidr.mrs"], check=True)
-
-# 4. 保存无法转为 .mrs 的规则（如 PROCESS-NAME / DOMAIN-KEYWORD）
-if other_rules:
-    with open(f"{OUT_DIR}/other-rules.yaml", "w", encoding="utf-8") as f:
-        yaml.dump({"payload": other_rules}, f, allow_unicode=True)
+for name, domains in groups.items():
+    if not domains:
+        continue
+    txt_path = f"{name}-domain.txt"
+    mrs_path = f"{OUT_DIR}/gooodies-{name}-domain.mrs"
+    with open(txt_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(sorted(domains)) + "\n")
+    subprocess.run(
+        ["./mihomo", "convert-ruleset", "domain", "text", txt_path, mrs_path],
+        check=True,
+    )
+    print(f"Generated {mrs_path} ({len(domains)} domains)")
