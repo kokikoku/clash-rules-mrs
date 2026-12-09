@@ -1,0 +1,44 @@
+name: Build MRS Ruleset
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'  # 每 6 小时自动更新一次
+  workflow_dispatch:       # 支持在网页端手动点击运行
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install pyyaml
+
+      - name: Download latest Mihomo core
+        run: |
+          LATEST_TAG=$(curl -s https://api.github.com/repos/MetaCubeX/mihomo/releases/latest | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
+          wget -q "https://github.com/MetaCubeX/mihomo/releases/download/${LATEST_TAG}/mihomo-linux-amd64-${LATEST_TAG}.gz" -O mihomo.gz
+          gunzip mihomo.gz
+          chmod +x mihomo
+
+      - name: Convert YAML to MRS
+        run: python convert.py
+
+      - name: Commit and push MRS files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add mrs/
+          git commit -m "chore: update .mrs rulesets" || exit 0
+          git push
